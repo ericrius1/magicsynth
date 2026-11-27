@@ -1,0 +1,28 @@
+{
+  "name": "magicsynth",
+  "version": "1.0.0",
+  "description": "MagicSynth — Hand-tracked WebGPU luminous string & synth instrument built with Weft and MediaPipe Hands",
+  "author": "Eric Levin <ericrius1@gmail.com>",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "predev": "node tools/engine-latest.mjs",
+    "dev": "vite --host 127.0.0.1 --port 5192 --strictPort",
+    "prebuild": "node tools/engine-latest.mjs --strict",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 5193 --strictPort",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ericrius1/weft": "git+https://github.com/ericrius1/weft.git#dist/weft",
+    "@mediapipe/tasks-vision": "^1.2.3"
+  },
+  "devDependencies": {
+    "@webgpu/types": "^0.1.74",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.7"
+  },
+  "engines": {
+    "node": "22.x"
+  }
+}
