@@ -1,6 +1,8 @@
 // MagicSynth music theory: scales, voices, jewel palettes, string tunings, chime orbs & chord naming.
 import type {
   ChimeOrb,
+  ChordGestureId,
+  GestureChordDef,
   KeyPalette,
   NoteName,
   RecentNote,
@@ -555,4 +557,93 @@ export function detectChordName(recentNotes: RecentNote[], rootKey: number, scal
     pcs.pop();
   }
   return single;
+}
+
+// ---------------------------------------------------------------------------
+// Hand Gesture → String Chord mappings (5 unmistakable hand signs mapped to
+// the actual strings currently on the harp!)
+// ---------------------------------------------------------------------------
+
+interface GestureSpec {
+  id: ChordGestureId;
+  name: string;
+  /** [thumb, index, middle, ring, pinky] */
+  fingers: [boolean, boolean, boolean, boolean, boolean];
+  orbIndex: number;
+}
+
+const GESTURE_SPECS: readonly GestureSpec[] = [
+  { id: 'palm',  name: 'Open Palm', fingers: [true,  true,  true,  true,  true],  orbIndex: 0 },
+  { id: 'peace', name: 'Peace',     fingers: [false, true,  true,  false, false], orbIndex: 2 },
+  { id: 'horns', name: 'Horns',     fingers: [false, true,  false, false, true],  orbIndex: 3 },
+  { id: 'three', name: 'Three',     fingers: [false, true,  true,  true,  false], orbIndex: 4 },
+  { id: 'shaka', name: 'Shaka',     fingers: [true,  false, false, false, true],  orbIndex: 1 },
+];
+
+/**
+ * Maps each of the 5 iconic hand gestures onto the actual strings of the harp whose pitch classes
+ * belong to that diatonic chord (selecting 3–5 nicely spaced strings from low to high so every
+ * gesture lights up and strums real strings on screen!).
+ */
+export function buildGestureChords(tunings: readonly StringTuning[], orbs: readonly ChimeOrb[]): GestureChordDef[] {
+  return GESTURE_SPECS.map((spec) => {
+    const orb = orbs[spec.orbIndex] ?? orbs[0];
+    const chordPcs = new Set(orb.midiNotes.map((m) => mod12(m)));
+    const rootPc = mod12(orb.midiNotes[0] ?? 0);
+
+    // Collect every harp string whose pitch class is in this chord
+    const matched: number[] = [];
+    for (const s of tunings) {
+      if (chordPcs.has(mod12(s.midi))) matched.push(s.index);
+    }
+
+    // Also accept strings within 1 semitone if a sparse scale (e.g. Pentatonic/Hirajoshi) misses a diatonic chord tone
+    if (matched.length < 3) {
+      for (const s of tunings) {
+        if (matched.includes(s.index)) continue;
+        const pc = mod12(s.midi);
+        const near = [...chordPcs].some((c) => {
+          const d = Math.abs(c - pc);
+          return d === 1 || d === 11 || d === 7 || d === 5;
+        });
+        if (near) matched.push(s.index);
+        if (matched.length >= 4) break;
+      }
+      matched.sort((a, b) => a - b);
+    }
+
+    // Pick 3..5 well-balanced strings across the harp (anchor with lowest root if present)
+    let picked = matched;
+    if (picked.length > 5) {
+      const out: number[] = [];
+      const firstRoot = picked.find((idx) => mod12(tunings[idx].midi) === rootPc);
+      if (firstRoot !== undefined) out.push(firstRoot);
+      const step = (picked.length - 1) / 4;
+      for (let k = 0; k < 5 && out.length < 5; k++) {
+        const cand = picked[Math.round(k * step)];
+        if (!out.includes(cand)) out.push(cand);
+      }
+      picked = out.sort((a, b) => a - b);
+    }
+    if (picked.length < 3 && tunings.length >= 3) {
+      // Fallback: evenly spaced triad across available strings
+      const fallback = [0, Math.floor(tunings.length * 0.4), Math.floor(tunings.length * 0.75)];
+      for (const f of fallback) {
+        if (!picked.includes(f) && f < tunings.length) picked.push(f);
+      }
+      picked.sort((a, b) => a - b);
+    }
+
+    return {
+      id: spec.id,
+      name: spec.name,
+      fingers: spec.fingers,
+      chordIndex: spec.orbIndex,
+      roman: orb.label,
+      chordName: orb.chordName,
+      stringIndices: picked,
+      midiNotes: orb.midiNotes,
+      color: orb.color,
+    };
+  });
 }

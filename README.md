@@ -7,11 +7,18 @@ A hand-tracked WebGPU musical instrument built with [`@ericrius1/weft`](https://
 ## Playing
 
 - **Sweep fingertips across strings** to pluck and strum (all 10 fingertips tracked across both hands, with velocity-sensitive dynamics and pluck-position timbre).
+- **Flash hand gestures to strum string chords** (shown in the live **Hand Chords** Liquid Glass legend on the left, dynamically adapting to your active Key & Scale):
+  - **Open Palm** (5 fingers) → **I** tonic chord
+  - **Peace Sign** (index + middle) → **IV** subdominant chord
+  - **Horns** (index + pinky) → **V** dominant chord
+  - **Three Fingers** (index + middle + ring) → **vi** relative minor chord
+  - **Shaka** (thumb + pinky) → **ii** supertonic chord
+  - **Fist** resets so you can pulse the same chord rhythmically; click any legend row to preview it on the strings.
 - **Pinch a string** (thumb + index) and pull sideways to bend pitch and add vibrato; release for a bowstring twang.
 - **Tap the upper crystal orbs** to roll lush diatonic chord swells.
 - **Open and lift your palms** to open the harmonic filter shimmer and swell the formant-filtered aura pad.
 - **Point & pinch on the bottom Liquid Glass dock** (or click with mouse) to switch keys, scales, voices, octave, string count, webcam aura mode, drone, space, and shimmer.
-- **Mouse & keyboard fallback:** click/drag across strings, press `A S D F G H J K L ; '` to play strings, `1–5` for chord orbs, `[` / `]` to transpose key, `K` for Key & Scale Studio, `V` to cycle voices, `C` to cycle Aura/Mirror/Cosmos, `Space` for Drone, `M` to mute.
+- **Mouse & keyboard fallback:** click/drag across strings, press `A S D F G H J K L ; '` to play strings, `1–5` for gesture chords, `[` / `]` to transpose key, `K` for Key & Scale Studio, `V` to cycle voices, `C` to cycle Aura/Mirror/Cosmos, `Space` for Drone, `M` to mute.
 
 ## Architecture
 

@@ -3,6 +3,9 @@
 import type {
   AppSettings,
   ChimeOrb,
+  ChordGestureId,
+  GestureChordDef,
+  HandGestureId,
   KeyPalette,
   ScaleId,
   StringSimState,
@@ -43,6 +46,8 @@ export interface UiActions {
   onToggleDrone: () => void;
   onToggleMute: () => void;
   onToggleKeyDrawer: () => void;
+  onToggleLegend: () => void;
+  onTriggerGestureChord: (id: ChordGestureId) => void;
   onSetReverb: (v: number) => void;
   onSetShimmer: (v: number) => void;
 }
@@ -74,7 +79,13 @@ export class GpuUi {
   private activeSliderId = '';
   private activeHandSlider = -1;
   private drawerAnim = 0;
+  private legendAnim = 1;
   private welcomeAnim = 1;
+  private gestureFlash = new Map<string, number>();
+
+  flashGesture(id: string) {
+    this.gestureFlash.set(id, 1.0);
+  }
 
   constructor(private atlas: GpuFontAtlas) {}
 
@@ -248,6 +259,66 @@ export class GpuUi {
     }
   }
 
+  /**
+   * Draws a crisp minimalist GPU vector hand silhouette (palm + 5 individually articulated fingers)
+   * using SDF pills — raised fingers glow brightly in the chord's jewel color, folded fingers stay tucked!
+   */
+  private drawHandIcon(
+    cx: number,
+    cy: number,
+    fingers: [boolean, boolean, boolean, boolean, boolean],
+    accent: [number, number, number],
+    glow: number,
+    alpha: number,
+  ) {
+    const upFill: [number, number, number, number] = [
+      accent[0] * (0.65 + glow * 0.55) + 0.35,
+      accent[1] * (0.65 + glow * 0.55) + 0.35,
+      accent[2] * (0.65 + glow * 0.55) + 0.35,
+      (0.92 + glow * 0.08) * alpha,
+    ];
+    const upBorder: [number, number, number, number] = [accent[0], accent[1], accent[2], (0.75 + glow * 0.5) * alpha];
+    const downFill: [number, number, number, number] = [0.22, 0.25, 0.35, 0.52 * alpha];
+    const downBorder: [number, number, number, number] = [0.4, 0.45, 0.58, 0.25 * alpha];
+
+    // Palm base
+    const palmW = 14;
+    const palmH = 10;
+    this.glassBox(
+      cx - palmW * 0.5 + 1,
+      cy + 1,
+      palmW,
+      palmH,
+      4.5,
+      [0.14 + accent[0] * (0.12 + glow * 0.22), 0.16 + accent[1] * (0.12 + glow * 0.22), 0.24 + accent[2] * (0.12 + glow * 0.22), 0.85 * alpha],
+      [accent[0], accent[1], accent[2], (0.35 + glow * 0.55) * alpha],
+      0.9,
+      0.2,
+      4,
+    );
+
+    // Thumb (on the left side of the palm, sticks outward horizontally/diagonally when extended)
+    if (fingers[0]) {
+      this.glassBox(cx - 12.5, cy + 2.5, 7.2, 3.2, 1.6, upFill, upBorder, 0.7, 0.1, 6);
+    } else {
+      this.glassBox(cx - 7.5, cy + 4.0, 4.2, 2.8, 1.4, downFill, downBorder, 0.5, 0.1, 0);
+    }
+
+    // Index, Middle, Ring, Pinky vertical finger capsules
+    const xOffsets = [-4.2, -0.8, 2.6, 6.0];
+    const upHeights = [10.5, 12.2, 11.0, 8.8];
+    for (let i = 0; i < 4; i++) {
+      const fx = cx + xOffsets[i];
+      const isUp = fingers[i + 1];
+      if (isUp) {
+        const h = upHeights[i];
+        this.glassBox(fx - 1.35, cy + 2.5 - h, 2.7, h, 1.35, upFill, upBorder, 0.7, 0.1, 6);
+      } else {
+        this.glassBox(fx - 1.3, cy - 1.2, 2.6, 3.6, 1.3, downFill, downBorder, 0.5, 0.1, 0);
+      }
+    }
+  }
+
   private animHover(id: string, hovered: boolean, dt: number): number {
     const cur = this.hoverAnim.get(id) ?? 0;
     const target = hovered ? 1 : 0;
@@ -275,6 +346,7 @@ export class GpuUi {
     palette: KeyPalette,
     strings: readonly StringSimState[],
     orbs: readonly ChimeOrb[],
+    gestureChords: readonly GestureChordDef[],
     hands: readonly TrackedHand[],
     chordLabel: string,
     audioLevel: number,
@@ -344,11 +416,26 @@ export class GpuUi {
     // Reset hit rects for current frame layout
     this.hits = [];
 
-    // Smoothly animate drawer & welcome transitions
+    // Smoothly animate drawer, legend & welcome transitions
     const drawerTarget = settings.keyDrawerOpen && settings.started ? 1 : 0;
     this.drawerAnim += (drawerTarget - this.drawerAnim) * Math.min(1, dt * 14);
+    const legendTarget = settings.legendOpen && settings.started ? 1 : 0;
+    this.legendAnim += (legendTarget - this.legendAnim) * Math.min(1, dt * 14);
     const welcomeTarget = settings.started ? 0 : 1;
     this.welcomeAnim += (welcomeTarget - this.welcomeAnim) * Math.min(1, dt * 10);
+
+    // Decay gesture trigger flashes
+    for (const [gid, val] of this.gestureFlash) {
+      const next = val * Math.exp(-dt * 2.8);
+      if (next < 0.01) this.gestureFlash.delete(gid);
+      else this.gestureFlash.set(gid, next);
+    }
+
+    // Collect currently held hand gestures across both hands
+    const heldGestures = new Set<HandGestureId>();
+    for (const h of hands) {
+      if (h.active && h.stableGesture !== 'none') heldGestures.add(h.stableGesture);
+    }
 
     const pCol = palette.primary;
     const sCol = palette.secondary;
@@ -535,6 +622,148 @@ export class GpuUi {
         kind: 'button',
         onClick: actions.onToggleMute,
       });
+    }
+
+    // -------------------------------------------------------------------------
+    // B2. Pure-GPU Liquid Glass Hand Gesture Chord Legend (top-left below badge)
+    // -------------------------------------------------------------------------
+    if (settings.started && cssW >= 540) {
+      const legX = padX;
+      const legY = topY + brandPillH + 10;
+      const legW = 196;
+      const headerH = 30;
+      const rowH = 36;
+      const rowGap = 5;
+      const footerH = 22;
+      const expandedH = headerH + gestureChords.length * (rowH + rowGap) + footerH + 8;
+      const curH = headerH + (expandedH - headerH) * this.legendAnim;
+
+      const fistHeld = heldGestures.has('fist');
+      const anyChordHeld = gestureChords.some((g) => heldGestures.has(g.id));
+
+      this.glassBox(
+        legX,
+        legY,
+        legW,
+        curH,
+        16,
+        [0.024, 0.028, 0.052, 0.72 + this.legendAnim * 0.08],
+        [pCol[0], pCol[1], pCol[2], (anyChordHeld ? 0.55 : 0.22) + audioLevel * 0.14],
+        1.1,
+        0.72,
+        16,
+      );
+      // Shield clicks inside the legend card from plucking strings behind it
+      this.hits.push({
+        id: 'legend_bg',
+        x: legX,
+        y: legY,
+        w: legW,
+        h: curH,
+        kind: 'button',
+      });
+
+      // Collapsible Header Row
+      const legHdrHov = this.animHover('legend_toggle', this.hoverId === 'legend_toggle', dt);
+      this.text('HAND CHORDS', legX + 13, legY + 9, 9.6, [0.78 + legHdrHov * 0.2, 0.84 + legHdrHov * 0.15, 0.96, 0.92], {
+        bold: true,
+        tracking: 1.35,
+      });
+      this.text(settings.legendOpen ? '\u25BC' : '\u25B6', legX + legW - 14, legY + 9, 8.5, textMuted, {
+        align: 'right',
+      });
+      this.hits.push({
+        id: 'legend_toggle',
+        x: legX,
+        y: legY,
+        w: legW,
+        h: headerH,
+        kind: 'button',
+        onClick: actions.onToggleLegend,
+      });
+
+      if (this.legendAnim > 0.15) {
+        const a = Math.min(1, (this.legendAnim - 0.15) / 0.85);
+        for (let i = 0; i < gestureChords.length; i++) {
+          const gc = gestureChords[i];
+          const ry = legY + headerH + 2 + i * (rowH + rowGap);
+          const rid = `gesture_row_${gc.id}`;
+          const hov = this.animHover(rid, this.hoverId === rid, dt);
+          const held = heldGestures.has(gc.id);
+          const flash = this.gestureFlash.get(gc.id) ?? 0;
+          const act = Math.max(held ? 1 : 0, flash);
+          const col = gc.color;
+
+          this.glassBox(
+            legX + 7,
+            ry,
+            legW - 14,
+            rowH,
+            11,
+            act > 0.05
+              ? [col[0] * (0.28 * act) + 0.05, col[1] * (0.28 * act) + 0.05, col[2] * (0.28 * act) + 0.09, (0.82 + 0.12 * act) * a]
+              : [0.042, 0.048, 0.082, (0.52 + hov * 0.25) * a],
+            [col[0], col[1], col[2], ((act > 0.05 ? 0.92 * act : 0.14) + hov * 0.45) * a],
+            act > 0.2 ? 1.45 : 0.95,
+            0.42,
+            act > 0.2 ? 12 : 4,
+          );
+
+          // Articulated GPU Hand Silhouette Icon
+          this.drawHandIcon(legX + 27, ry + rowH * 0.5 + 1, gc.fingers, col, Math.max(act, hov * 0.5), a);
+
+          // Gesture Name + Roman degree
+          this.text(gc.name, legX + 49, ry + 6.5, 11, [0.92 + act * 0.08, 0.95 + act * 0.05, 1, (0.88 + act * 0.12) * a], {
+            bold: act > 0.2 || hov > 0.4,
+          });
+          this.text(`${gc.roman} chord`, legX + 49, ry + 20, 8.8, [textMuted[0], textMuted[1], textMuted[2], 0.78 * a]);
+
+          // Dynamic Live Chord Symbol Pill on the right
+          const pillW = Math.max(46, this.atlas.measureWidth(gc.chordName, 10, true) + 12);
+          const pillX = legX + legW - 13 - pillW;
+          this.glassBox(
+            pillX,
+            ry + 8,
+            pillW,
+            20,
+            10,
+            [col[0] * (0.2 + act * 0.3) + 0.04, col[1] * (0.2 + act * 0.3) + 0.04, col[2] * (0.2 + act * 0.3) + 0.07, 0.85 * a],
+            [col[0], col[1], col[2], (0.35 + act * 0.65) * a],
+            0.9,
+            0.25,
+            act > 0.2 ? 8 : 2,
+          );
+          this.text(gc.chordName, pillX + pillW * 0.5, ry + 11.5, 9.8, [1, 1, 1, (0.88 + act * 0.12) * a], {
+            align: 'center',
+            bold: true,
+          });
+
+          if (settings.legendOpen) {
+            this.hits.push({
+              id: rid,
+              x: legX + 7,
+              y: ry,
+              w: legW - 14,
+              h: rowH,
+              kind: 'button',
+              onClick: () => actions.onTriggerGestureChord(gc.id),
+            });
+          }
+        }
+
+        // Micro footer hint: Fist resets so you can pulse the same chord rhythmically!
+        const footY = legY + expandedH - footerH + 1;
+        this.text(
+          fistHeld ? 'FIST  •  READY FOR NEXT CHORD' : 'Fist to re-trigger  •  Click to test',
+          legX + legW * 0.5,
+          footY,
+          8.8,
+          fistHeld
+            ? [aCol[0] * 0.5 + 0.5, aCol[1] * 0.5 + 0.5, aCol[2] * 0.5 + 0.5, 0.95 * a]
+            : [textMuted[0], textMuted[1], textMuted[2], 0.72 * a],
+          { align: 'center', bold: fistHeld },
+        );
+      }
     }
 
     // -------------------------------------------------------------------------
@@ -929,10 +1158,10 @@ export class GpuUi {
         tracking: 4.5,
       });
 
-      this.text('Sweep fingers to strum luminous strings  •  Pinch to bend pitch', cssW * 0.5, cardY + 104, 12.5, [0.80, 0.86, 0.96, 0.88 * a], {
+      this.text('Sweep fingers to strum strings  •  Pinch a string to bend pitch', cssW * 0.5, cardY + 104, 12.2, [0.80, 0.86, 0.96, 0.88 * a], {
         align: 'center',
       });
-      this.text('Tap top crystal orbs for chords  •  Open palms to swell harmonics', cssW * 0.5, cardY + 124, 12.5, [0.70, 0.78, 0.90, 0.78 * a], {
+      this.text('Flash hand signs (Peace, Horns, Palm, Three, Shaka) to play chords', cssW * 0.5, cardY + 124, 12.2, [0.70, 0.78, 0.90, 0.78 * a], {
         align: 'center',
       });
 
@@ -978,11 +1207,34 @@ export class GpuUi {
       }
     }
 
-    // Status toast if camera denied/unavailable (subtle bottom-above-dock notice)
-    if (settings.started && (trackerState === 'denied' || trackerState === 'error') && !settings.keyDrawerOpen) {
-      const tw = this.atlas.measureWidth(trackerMsg, 11, false, 0.3) + 28;
-      this.glassBox((cssW - tw) * 0.5, topY + 46, tw, 26, 13, [0.08, 0.04, 0.06, 0.72], [0.95, 0.5, 0.55, 0.35], 1.0, 0.5, 8);
-      this.text(trackerMsg, cssW * 0.5, topY + 52, 11, [0.95, 0.8, 0.82, 0.9], { align: 'center' });
+    // Status toast while MediaPipe is loading or if camera is unavailable
+    if (
+      settings.started &&
+      (trackerState === 'loading' || trackerState === 'denied' || trackerState === 'error') &&
+      !settings.keyDrawerOpen
+    ) {
+      const isLoad = trackerState === 'loading';
+      const tw = this.atlas.measureWidth(trackerMsg, 11, false, 0.3) + 32;
+      this.glassBox(
+        (cssW - tw) * 0.5,
+        topY + 46,
+        tw,
+        26,
+        13,
+        isLoad ? [0.04, 0.06, 0.12, 0.78] : [0.08, 0.04, 0.06, 0.72],
+        isLoad ? [pCol[0], pCol[1], pCol[2], 0.5] : [0.95, 0.5, 0.55, 0.35],
+        1.0,
+        0.55,
+        10,
+      );
+      this.text(
+        trackerMsg,
+        cssW * 0.5,
+        topY + 52,
+        11,
+        isLoad ? [0.88, 0.94, 1.0, 0.95] : [0.95, 0.8, 0.82, 0.9],
+        { align: 'center' },
+      );
     }
 
     // Mid-air fingertip UI cursor indicator when pointing at the Liquid Glass dock!

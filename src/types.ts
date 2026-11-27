@@ -22,6 +22,31 @@ export type VoiceId =
 
 export type CamMode = 'aura' | 'mirror' | 'off';
 
+export type HandGestureId =
+  | 'none'
+  | 'fist'
+  | 'palm'
+  | 'peace'
+  | 'horns'
+  | 'three'
+  | 'shaka';
+
+export type ChordGestureId = Exclude<HandGestureId, 'none' | 'fist'>;
+
+export interface GestureChordDef {
+  id: ChordGestureId;
+  name: string;
+  /** Extended finger pattern [thumb, index, middle, ring, pinky] */
+  fingers: [boolean, boolean, boolean, boolean, boolean];
+  chordIndex: number;
+  roman: string;
+  chordName: string;
+  /** Actual harp string indices that compose and light up for this chord */
+  stringIndices: number[];
+  midiNotes: number[];
+  color: [number, number, number];
+}
+
 export interface ScaleDef {
   id: ScaleId;
   label: string;
@@ -126,6 +151,7 @@ export interface AppSettings {
   droneEnabled: boolean;
   muted: boolean;
   keyDrawerOpen: boolean;
+  legendOpen: boolean;
   started: boolean;
 }
 
@@ -166,6 +192,16 @@ export interface TrackedHand {
   tips: HandTip[];
   active: boolean;
   confidence: number;
+  /** Live finger extension flags [thumb, index, middle, ring, pinky] */
+  fingersUp: [boolean, boolean, boolean, boolean, boolean];
+  /** Instantaneous raw gesture detected on the latest frame */
+  gesture: HandGestureId;
+  /** Debounced stable gesture (held >= ~95ms) */
+  stableGesture: HandGestureId;
+  /** Seconds the current raw gesture has been held */
+  gestureHoldSec: number;
+  /** True on the single frame a chord gesture locks in */
+  gestureJustActivated: boolean;
 }
 
 export interface StringSimState {

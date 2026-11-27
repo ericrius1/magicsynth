@@ -4,6 +4,8 @@ import { WebGPUUnavailable } from '@ericrius1/weft';
 import type {
   AppSettings,
   CamMode,
+  ChordGestureId,
+  GestureChordDef,
   KeyPalette,
   RecentNote,
   ScaleId,
@@ -11,6 +13,7 @@ import type {
 } from './types';
 import {
   buildChimeOrbs,
+  buildGestureChords,
   buildStringTunings,
   detectChordName,
   getKeyPalette,
@@ -96,6 +99,9 @@ async function boot() {
   const sim = new InstrumentSim();
   const ui = new GpuUi(engine.fontAtlas);
 
+  // Start downloading & compiling MediaPipe WASM + HandLandmarker immediately in background!
+  tracker.preload();
+
   const settings: AppSettings = {
     rootKey: 2, // D — immediately luminous & celestial!
     scale: 'pentatonic',
@@ -108,13 +114,16 @@ async function boot() {
     droneEnabled: false,
     muted: false,
     keyDrawerOpen: false,
+    legendOpen: true,
     started: false,
   };
 
   let targetPalette = getKeyPalette(settings.rootKey, settings.scale);
   const currentPalette = clonePalette(targetPalette);
   const recentNotes: RecentNote[] = [];
+  let gestureChords: GestureChordDef[] = [];
   let chordLabel = `${NOTE_NAMES[settings.rootKey]} ${SCALES[0].label}`;
+  let lockedChordUntil = 0;
 
   const rebuildInstrument = () => {
     targetPalette = getKeyPalette(settings.rootKey, settings.scale);
@@ -126,6 +135,9 @@ async function boot() {
       settings.voice,
     );
     const orbs = buildChimeOrbs(settings.rootKey, settings.scale, settings.octaveShift);
+    gestureChords = buildGestureChords(tunings, orbs);
+    recentNotes.length = 0;
+    lockedChordUntil = 0;
     sim.setTunings(tunings, orbs);
     audio.setVoice(settings.voice);
     chordLabel = `${NOTE_NAMES[settings.rootKey]} ${(SCALES.find((s) => s.id === settings.scale) ?? SCALES[0]).label}`;
@@ -154,7 +166,19 @@ async function boot() {
     pointer.down = true;
     pendingPress = true;
     canvas.setPointerCapture?.(e.pointerId);
-    if (settings.started && !audio.ready) void audio.unlock();
+    // Unlock Web Audio SYNCHRONOUSLY inside the user gesture (critical for Safari & Chrome autoplay!)
+    void audio.unlock();
+    // If still on welcome screen, let synchronous user gesture trigger camera/start cleanly too
+    if (!settings.started) {
+      const [cssW, cssH] = engine.kit.size.css;
+      const cardY = (cssH - 264) * 0.5;
+      const secY = cardY + 220;
+      const clickedNoCam =
+        Math.abs(pointer.cssX - cssW * 0.5) < 115 &&
+        pointer.cssY >= secY - 4 &&
+        pointer.cssY <= secY + 34;
+      void unlockAndBegin(!clickedNoCam);
+    }
   });
   canvas.addEventListener('pointermove', (e) => {
     updatePointerPos(e);
@@ -168,12 +192,16 @@ async function boot() {
   canvas.addEventListener('pointercancel', endPointer);
 
   const unlockAndBegin = async (withCam: boolean) => {
+    if (settings.started) return;
     settings.started = true;
+    // Start camera immediately inside the synchronous gesture call stack (before any await!)
+    if (withCam) {
+      void tracker.start();
+    }
     await audio.unlock();
     audio.setVoice(settings.voice);
     audio.setMuted(settings.muted);
     // Gentle luminous welcome arpeggio sweep!
-    const now = engine.kit.time;
     const sweep = [0, 2, 4, 7];
     sweep.forEach((idx, k) => {
       setTimeout(() => {
@@ -182,10 +210,6 @@ async function boot() {
         }
       }, k * 75);
     });
-    void now;
-    if (withCam) {
-      void tracker.start();
-    }
   };
 
   const simCb = {
@@ -263,6 +287,17 @@ async function boot() {
     onToggleKeyDrawer: () => {
       settings.keyDrawerOpen = !settings.keyDrawerOpen;
     },
+    onToggleLegend: () => {
+      settings.legendOpen = !settings.legendOpen;
+    },
+    onTriggerGestureChord: (id: ChordGestureId) => {
+      const chord = gestureChords.find((g) => g.id === id);
+      if (!chord) return;
+      ui.flashGesture(id);
+      chordLabel = `${chord.chordName}  ·  ${chord.name}`;
+      lockedChordUntil = engine.kit.time + 1.6;
+      sim.triggerGestureChord(chord, engine.kit.time, simCb, { velocity: 0.74 });
+    },
     onSetReverb: (v: number) => {
       settings.reverbMix = Math.max(0, Math.min(1, v));
     },
@@ -290,11 +325,9 @@ async function boot() {
     }
     if (key >= '1' && key <= '5') {
       const oi = Number(key) - 1;
-      const orb = sim.orbs[oi];
-      if (orb && orb.cooldown <= 0) {
-        orb.cooldown = 0.25;
-        orb.energy = 1.45;
-        simCb.onOrb(orb, 0.85);
+      const gc = gestureChords[oi];
+      if (gc) {
+        actions.onTriggerGestureChord(gc.id);
       }
       return;
     }
@@ -347,7 +380,32 @@ async function boot() {
     // 2. Smooth harmonic palette transitions when changing key or scale
     lerpPalette(currentPalette, targetPalette, Math.min(1, dt * 6.5));
 
-    // 3. Build Pure-GPU Liquid Glass UI & resolve mouse + mid-air hand pinch clicks
+    // 3. Fire Hand-Gesture Chords across the harp's real strings & collect held-chord string highlights!
+    const heldChordStrings = new Set<number>();
+    if (settings.started) {
+      for (const hand of tracker.hands) {
+        if (!hand.active) continue;
+        if (hand.stableGesture !== 'none' && hand.stableGesture !== 'fist') {
+          const gc = gestureChords.find((g) => g.id === hand.stableGesture);
+          if (gc) {
+            for (const sIdx of gc.stringIndices) heldChordStrings.add(sIdx);
+            if (hand.gestureJustActivated) {
+              ui.flashGesture(gc.id);
+              chordLabel = `${gc.chordName}  ·  ${gc.name}`;
+              lockedChordUntil = time + 1.6;
+              const pluckY = Math.max(0.22, Math.min(0.76, hand.palmY));
+              sim.triggerGestureChord(gc, time, simCb, {
+                velocity: 0.74,
+                pluckY,
+                reverse: hand.handedness === 'Left',
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // 4. Build Pure-GPU Liquid Glass UI & resolve mouse + mid-air hand pinch clicks
     const audioLevel = audio.getMasterLevel();
     const uiRes = ui.build(
       cssW,
@@ -357,6 +415,7 @@ async function boot() {
       currentPalette,
       sim.strings,
       sim.orbs,
+      gestureChords,
       tracker.hands,
       chordLabel,
       audioLevel,
@@ -368,7 +427,7 @@ async function boot() {
       actions,
     );
 
-    // 4. Step Physical String Simulation, Pluck Crossings, Pinch Bends & Chime Orbs
+    // 5. Step Physical String Simulation, Pluck Crossings, Pinch Bends & Chime Orbs
     const mouseNorm = {
       x: pointer.cssX / Math.max(cssW, 1),
       y: pointer.cssY / Math.max(cssH, 1),
@@ -377,7 +436,7 @@ async function boot() {
     };
 
     if (settings.started) {
-      sim.update(dt, time, tracker.hands, mouseNorm, screenAspect, uiRes.blockedBelowY, simCb);
+      sim.update(dt, time, tracker.hands, mouseNorm, screenAspect, uiRes.blockedBelowY, simCb, heldChordStrings);
     } else {
       // Gentle living welcome sanctuary shimmer on the strings before user clicks Begin
       sim.update(dt, time, [], { x: -1, y: -1, down: false, overUi: true }, screenAspect, 0, simCb);
@@ -444,7 +503,7 @@ async function boot() {
 
     // Prune recent notes older than 2.2s and update live chord indicator
     while (recentNotes.length && time - recentNotes[0].time > 2.2) recentNotes.shift();
-    if (recentNotes.length > 0) {
+    if (recentNotes.length > 0 && time >= lockedChordUntil) {
       const detected = detectChordName(recentNotes, settings.rootKey, settings.scale);
       if (detected) chordLabel = detected;
     }

@@ -19,7 +19,7 @@ const BASE_FONT_PX = 42; // high-DPI baked resolution so 11px..36px text looks r
 const CHARSET =
   ' ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789' +
   '.,:;!?+-*/=()[]{}<>|/_~@#%&' +
-  '\u00B7\u266F\u266D\u266A\u2022\u25C0\u25B6\u25CF\u25CB\u2726\u2727\u221E\u2014\u2013';
+  '\u00B7\u266F\u266D\u266A\u2022\u25C0\u25B6\u25BC\u25CF\u25CB\u2726\u2727\u221E\u2014\u2013';
 
 export class GpuFontAtlas {
   readonly texture: Texture;

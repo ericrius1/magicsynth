@@ -2,6 +2,7 @@
 // Sympathetic Resonance, Chime Orbs & GPU Particle/Field Impulse Emission
 import type {
   ChimeOrb,
+  GestureChordDef,
   PluckEvent,
   StringSimState,
   StringTuning,
@@ -51,6 +52,13 @@ export class InstrumentSim {
   private prevMouseY = -1;
   private mouseWasDown = false;
   private mouseBentString = -1;
+  private scheduledPlucks: Array<{
+    atSec: number;
+    stringIndex: number;
+    velocity: number;
+    pluckY: number;
+    dir: number;
+  }> = [];
 
   setTunings(tunings: StringTuning[], orbs: ChimeOrb[]) {
     const oldByIdx = this.strings;
@@ -76,6 +84,61 @@ export class InstrumentSim {
       };
     });
     this.orbs = orbs.map((o) => ({ ...o }));
+    this.scheduledPlucks.length = 0;
+  }
+
+  /**
+   * Activates a hand-gesture chord directly on the harp's real strings — rolling across the chord's
+   * exact string indices with luminous sparks, shockwaves, and synced upper orb pulse!
+   */
+  triggerGestureChord(
+    chord: GestureChordDef,
+    nowSec: number,
+    cb: SimCallbacks,
+    opts: { velocity?: number; pluckY?: number; reverse?: boolean } = {},
+  ) {
+    const baseVel = opts.velocity ?? 0.72;
+    const baseY = opts.pluckY ?? 0.44;
+    const indices = opts.reverse ? [...chord.stringIndices].reverse() : chord.stringIndices;
+
+    // Clear older pending plucks for the same strings so rapid gesture switches feel crisp
+    this.scheduledPlucks = this.scheduledPlucks.filter((p) => !indices.includes(p.stringIndex));
+
+    const rollStep = 0.032; // silky 32ms harp-chord roll
+    for (let k = 0; k < indices.length; k++) {
+      const sIdx = indices[k];
+      const yOff = Math.max(0.16, Math.min(0.78, baseY + (k - (indices.length - 1) * 0.5) * 0.045));
+      const vel = Math.max(0.45, Math.min(0.95, baseVel - k * 0.035));
+      if (k === 0) {
+        // Pluck the anchor string immediately with zero latency!
+        const s = this.strings[sIdx];
+        if (s) s.lastPluckTime = -10;
+        this.pluckIndex(sIdx, vel, yOff, opts.reverse ? -1 : 1, nowSec, cb);
+      } else {
+        this.scheduledPlucks.push({
+          atSec: nowSec + k * rollStep,
+          stringIndex: sIdx,
+          velocity: vel,
+          pluckY: yOff,
+          dir: opts.reverse ? -1 : 1,
+        });
+      }
+    }
+
+    // Sympathetically pulse the matching upper crystal orb
+    const orb = this.orbs[chord.chordIndex];
+    if (orb) {
+      orb.energy = Math.max(orb.energy, 1.35);
+      this.shockwaves.push({
+        x: orb.xNorm,
+        y: orb.yNorm,
+        radius: 0.02,
+        maxRadius: 0.13,
+        color: orb.color,
+        life: 0.65,
+        maxLife: 0.65,
+      });
+    }
   }
 
   /** Trigger a string directly (from keyboard shortcut or auto-demo shimmer) */
@@ -220,9 +283,31 @@ export class InstrumentSim {
     screenAspect: number,
     uiBlockedY: number,
     cb: SimCallbacks,
+    highlightedStringIndices?: ReadonlySet<number>,
   ) {
     this.spawnQueue.length = 0;
     this.hoveredString = -1;
+
+    // 0. Drain any due rolled-chord string plucks triggered by hand gestures!
+    for (let i = this.scheduledPlucks.length - 1; i >= 0; i--) {
+      const p = this.scheduledPlucks[i];
+      if (nowSec >= p.atSec) {
+        this.scheduledPlucks.splice(i, 1);
+        const s = this.strings[p.stringIndex];
+        if (s) s.lastPluckTime = -10;
+        this.pluckIndex(p.stringIndex, p.velocity, p.pluckY, p.dir, nowSec, cb);
+      }
+    }
+
+    // Subtle glowing floor on strings belonging to a currently held hand-gesture chord
+    if (highlightedStringIndices && highlightedStringIndices.size > 0) {
+      for (const idx of highlightedStringIndices) {
+        const s = this.strings[idx];
+        if (s && s.energy < 0.24) {
+          s.energy += (0.24 - s.energy) * Math.min(1, dt * 8);
+        }
+      }
+    }
 
     // 1. Hand interaction: Pinch-bending + Multi-fingertip Plucking + Chime Orb strikes
     for (const hand of hands) {
@@ -245,10 +330,15 @@ export class InstrumentSim {
         }
       }
 
-      // Grab nearest string on pinch start (if in string playing region, not over dock UI)
-      if (hand.pinchJustStarted && hand.pinchY > STRING_TOP_Y && hand.pinchY < Math.min(STRING_BOTTOM_Y, uiBlockedY)) {
+      // Grab nearest string on deliberate slow pinch start (fast sweeps strum instead of grabbing!)
+      if (
+        hand.pinchJustStarted &&
+        hand.velocity < 0.55 &&
+        hand.pinchY > STRING_TOP_Y - 0.03 &&
+        hand.pinchY < Math.min(STRING_BOTTOM_Y + 0.03, uiBlockedY)
+      ) {
         let bestIdx = -1;
-        let bestDist = 0.042;
+        let bestDist = 0.036;
         for (const s of this.strings) {
           const d = Math.abs(hand.pinchX - (s.xNorm + s.bendX));
           if (d < bestDist) {
@@ -260,7 +350,6 @@ export class InstrumentSim {
           const s = this.strings[bestIdx];
           s.bentByHand = hand.id;
           s.bendY = Math.max(0.08, Math.min(0.92, (hand.pinchY - STRING_TOP_Y) / (STRING_BOTTOM_Y - STRING_TOP_Y)));
-          // Initial pluck when grabbing the string!
           this.pluckIndex(bestIdx, 0.55, s.bendY, 1, nowSec, cb);
         }
       }
@@ -284,7 +373,8 @@ export class InstrumentSim {
         }
       }
 
-      // Fingertip crossings (all 5 fingertips per hand!)
+      // Fingertip crossings & touch-entries (all 5 fingertips per hand!)
+      const stringTouchPad = 0.012;
       for (const tip of hand.tips) {
         if (handIsBending && (tip.finger === 0 || tip.finger === 1)) continue;
         if (tip.y > uiBlockedY) continue;
@@ -296,27 +386,30 @@ export class InstrumentSim {
           if (orb.cooldown > 0) continue;
           const distNow = Math.hypot((tip.x - orb.xNorm) * screenAspect, tip.y - orb.yNorm);
           const distPrev = Math.hypot((tip.prevX - orb.xNorm) * screenAspect, tip.prevY - orb.yNorm);
-          if (distNow < 0.044 && (distPrev >= 0.038 || tipSpeed > 0.45)) {
-            orb.cooldown = 0.45;
-            const vel = Math.max(0.32, Math.min(1.0, tipSpeed * 0.65 + 0.3));
+          if (distNow < 0.052 && (distPrev >= 0.042 || tipSpeed > 0.35)) {
+            orb.cooldown = 0.42;
+            const vel = Math.max(0.35, Math.min(1.0, tipSpeed * 0.65 + 0.32));
             orb.energy = 1.45;
             this.emitOrbBurst(orb, vel);
             cb.onOrb(orb, vel);
           }
         }
 
-        // String crossing check (exact segment crossing from prevX -> x!)
-        if (tip.y >= STRING_TOP_Y - 0.02 && tip.y <= STRING_BOTTOM_Y + 0.02) {
+        // String crossing OR proximity-entry check (works for both fast sweeps AND gentle pokes!)
+        if (tip.y >= STRING_TOP_Y - 0.05 && tip.y <= Math.min(STRING_BOTTOM_Y + 0.06, uiBlockedY)) {
           const minX = Math.min(tip.prevX, tip.x);
           const maxX = Math.max(tip.prevX, tip.x);
           const dx = tip.x - tip.prevX;
-          if (Math.abs(dx) > 0.0008 && Math.abs(dx) < 0.35) {
+          const moved = Math.hypot(dx, tip.y - tip.prevY);
+          if (moved > 0.0005 && moved < 0.45) {
             const pluckY = Math.max(0.05, Math.min(0.95, (tip.y - STRING_TOP_Y) / (STRING_BOTTOM_Y - STRING_TOP_Y)));
             for (const s of this.strings) {
               if (s.bentByHand >= 0) continue;
-              const sx = s.xNorm + s.disp * 0.4;
-              if (minX <= sx && sx <= maxX) {
-                const vel = Math.max(0.18, Math.min(1.0, Math.abs(tip.vx) * 0.55 + Math.abs(dx) * 8.0 + 0.14));
+              const sx = s.xNorm + s.disp * 0.35;
+              const crossed = minX <= sx && sx <= maxX && Math.abs(dx) > 0.0004;
+              const entered = Math.abs(tip.x - sx) < stringTouchPad && Math.abs(tip.prevX - sx) >= stringTouchPad;
+              if (crossed || entered) {
+                const vel = Math.max(0.22, Math.min(1.0, tipSpeed * 0.48 + Math.abs(dx) * 7.0 + 0.16));
                 this.pluckIndex(s.index, vel, pluckY, dx >= 0 ? 1 : -1, nowSec, cb);
               }
             }
@@ -325,12 +418,14 @@ export class InstrumentSim {
       }
     }
 
-    // 2. Mouse / Touch strum & orb click fallback (always works effortlessly!)
+    // 2. Mouse / Touch strum & click (clicking ANYWHERE in the string field plucks the nearest string!)
     if (!mouse.overUi) {
-      // Hover string detection
-      if (mouse.y >= STRING_TOP_Y && mouse.y <= STRING_BOTTOM_Y) {
+      const halfSpacing = this.strings.length > 1
+        ? Math.max(0.032, (this.strings[this.strings.length - 1].xNorm - this.strings[0].xNorm) / (this.strings.length - 1) * 0.55)
+        : 0.08;
+      if (mouse.y >= STRING_TOP_Y - 0.04 && mouse.y <= Math.min(STRING_BOTTOM_Y + 0.05, uiBlockedY)) {
         let best = -1;
-        let bestD = 0.028;
+        let bestD = halfSpacing;
         for (const s of this.strings) {
           const d = Math.abs(mouse.x - s.xNorm);
           if (d < bestD) { bestD = d; best = s.index; }
@@ -339,34 +434,33 @@ export class InstrumentSim {
       }
 
       if (mouse.down) {
-        // Click chime orbs
         if (!this.mouseWasDown) {
+          let hitOrb = false;
           for (const orb of this.orbs) {
             if (orb.cooldown > 0) continue;
             const d = Math.hypot((mouse.x - orb.xNorm) * screenAspect, mouse.y - orb.yNorm);
-            if (d < 0.045) {
+            if (d < 0.05) {
               orb.cooldown = 0.35;
               orb.energy = 1.45;
               this.emitOrbBurst(orb, 0.85);
               cb.onOrb(orb, 0.85);
+              hitOrb = true;
             }
           }
-          // Click directly on a string to pluck it
-          if (this.hoveredString >= 0) {
+          if (!hitOrb && this.hoveredString >= 0) {
             const py = Math.max(0.05, Math.min(0.95, (mouse.y - STRING_TOP_Y) / (STRING_BOTTOM_Y - STRING_TOP_Y)));
             this.pluckIndex(this.hoveredString, 0.72, py, 1, nowSec, cb);
           }
-        } else if (this.prevMouseX >= 0 && mouse.y >= STRING_TOP_Y && mouse.y <= STRING_BOTTOM_Y) {
-          // Drag across strings to strum smoothly!
+        } else if (this.prevMouseX >= 0 && mouse.y >= STRING_TOP_Y - 0.04 && mouse.y <= Math.min(STRING_BOTTOM_Y + 0.05, uiBlockedY)) {
           const minX = Math.min(this.prevMouseX, mouse.x);
           const maxX = Math.max(this.prevMouseX, mouse.x);
           const dx = mouse.x - this.prevMouseX;
-          if (Math.abs(dx) > 0.0005 && Math.abs(dx) < 0.4) {
+          if (Math.abs(dx) > 0.0004 && Math.abs(dx) < 0.45) {
             const py = Math.max(0.05, Math.min(0.95, (mouse.y - STRING_TOP_Y) / (STRING_BOTTOM_Y - STRING_TOP_Y)));
             const speed = Math.abs(dx) / Math.max(dt, 1 / 120);
             for (const s of this.strings) {
               if (minX <= s.xNorm && s.xNorm <= maxX) {
-                const vel = Math.max(0.24, Math.min(1.0, speed * 0.42 + 0.2));
+                const vel = Math.max(0.24, Math.min(1.0, speed * 0.42 + 0.22));
                 this.pluckIndex(s.index, vel, py, dx >= 0 ? 1 : -1, nowSec, cb);
               }
             }

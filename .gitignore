@@ -3,4 +3,5 @@ dist
 .DS_Store
 .vercel
 *.local
+public/mediapipe
 .env*

@@ -6,9 +6,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "predev": "node tools/engine-latest.mjs",
+    "predev": "node tools/engine-latest.mjs && node tools/fetch-model.mjs",
     "dev": "vite --host 127.0.0.1 --port 5192 --strictPort",
-    "prebuild": "node tools/engine-latest.mjs --strict",
+    "prebuild": "node tools/engine-latest.mjs --strict && node tools/fetch-model.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 5193 --strictPort",
     "typecheck": "tsc --noEmit"
